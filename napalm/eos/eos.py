@@ -412,6 +412,66 @@ class EOSDriver(NetworkDriver):
 
         return ret
 
+    @staticmethod
+    def _rcf_code_convert(commands):
+        """
+        EOS supports RCF (Routing Control Functions) which provides a language for
+        programmatically expressed route filtering and attribute modification logic.
+
+        Unfortunately, pyeapi does not accept RCF code in this format, and must be
+        converted to a specific type of pyeapi call that accepts the functions.
+
+        Arista RCF documentation:
+        https://www.arista.com/en/um-eos/eos-routing-control-functions
+
+        Arista eAPI with RCF documentation:
+        https://www.arista.com/en/support/toi/eos-4-26-2f/19238-eapi-with-routing-control-functions-rcf
+
+        :param commands: List of commands to be sent to pyeapi
+        :return: Converted list of commands to be sent to pyeapi
+        """
+
+        rcf_dict = {}
+        rcf_input = ""
+        ret = []
+        is_code = is_router_general = is_control_function = False
+        for command in commands:
+            if not isinstance(command, str):
+                ret.append(command)
+                continue
+
+            if command == "router general":
+                ret.append(command)
+                is_router_general = True
+                continue
+
+            if command == "control-functions":
+                ret.append(command)
+                is_control_function = True
+                continue
+
+            if is_router_general and is_control_function:
+                if command.startswith("code"):
+                    is_code = True
+                    rcf_dict["cmd"] = command
+                    continue
+                elif is_code and command != "EOF":
+                    rcf_input += f"\n{command}"
+                    continue
+                elif is_code and command == "EOF":
+                    rcf_input += "\nEOF"
+                    rcf_dict["input"] = rcf_input[1:]
+                    ret.append(rcf_dict)
+                    is_code = False
+                    rcf_input = ""
+                    rcf_dict = {}
+                    continue
+                else:
+                    is_control_function = False
+            ret.append(command)
+
+        return ret
+
     def _load_config(self, filename=None, config=None, replace=True):
         if self.config_session is None:
             self.config_session = "napalm_{}".format(datetime.now().microsecond)
@@ -444,6 +504,8 @@ class EOSDriver(NetworkDriver):
                 commands = self._multiline_convert(commands, start=start, depth=depth)
 
             commands = self._mode_comment_convert(commands)
+
+            commands = self._rcf_code_convert(commands)
 
         if self.transport == "ssh":
             try:
